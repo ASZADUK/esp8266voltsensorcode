@@ -1,0 +1,188 @@
+#include <LiquidCrystal.h>
+
+LiquidCrystal lcd(D1, D2, D5, D6, D7, D3);
+
+// ================= SETTINGS =================
+const float ADC_MAX = 1023.0;
+const float VREF = 3.3;
+const float VOLTAGE_RATIO = 5.0;
+
+const int RELAY_PIN = D1;
+
+float smoothVoltage = 0.0;
+const float SMOOTH_FACTOR = 0.3;
+
+// ================= RECORD =================
+float rec1 = 0, rec2 = 0, rec3 = 0;
+unsigned long lastRecordTime = 0;
+
+// ================= STATUS =================
+String status = "DCHR";
+String lastStatus = "DCHR";
+unsigned long lastStatusUpdate = 0;
+
+// ================= FULL =================
+bool isCharged = false;
+
+// ================= NOISE =================
+float prevVoltage = 0;
+
+// ================= DISPLAY MEMORY =================
+float displayVoltage = 0;
+float displayPercent = 0;
+
+// ================= UI =================
+String scrollText = "Welcome to Avam Automation & Robotics Solution +919761480474   ";
+int scrollIndex = 0;
+
+// =========================================
+
+float getSOC(float voltage) {
+  float min = 11.5;
+  float max = 12.9;
+
+  if (voltage < min) voltage = min;
+  if (voltage > max) voltage = max;
+
+  float soc = ((voltage - min) / (max - min)) * 100.0;
+  return round(soc / 2.0) * 2.0;
+}
+
+// =========================================
+
+void printBatteryStatus() {
+
+  int raw = analogRead(A0);
+  float v_out = (raw / ADC_MAX) * VREF;
+  float v_batt = v_out * VOLTAGE_RATIO;
+
+  if (smoothVoltage == 0) smoothVoltage = v_batt;
+  smoothVoltage = SMOOTH_FACTOR * v_batt + (1 - SMOOTH_FACTOR) * smoothVoltage;
+
+  unsigned long now = millis();
+
+  // ===== NOISE FILTER =====
+  float diff = abs(smoothVoltage - prevVoltage);
+  bool allowChange = diff >= 0.05;
+  prevVoltage = smoothVoltage;
+
+  // ===== FULL =====
+  if (smoothVoltage >= 14.5) isCharged = true;
+  if (isCharged && smoothVoltage < 13.0) isCharged = false;
+
+  // ===== RECORD =====
+  if (now - lastRecordTime >= 10000) {
+    rec1 = rec2;
+    rec2 = rec3;
+    rec3 = smoothVoltage;
+    lastRecordTime = now;
+  }
+
+  // ===== STATUS (UNCHANGED LOGIC) =====
+  if (!allowChange) {
+    status = lastStatus;
+  }
+  else if (smoothVoltage <= 11.5) {
+    status = "LOW";
+  }
+  else if (isCharged) {
+    status = "FULL";
+  }
+  else if (rec1 < rec2 && rec2 < rec3 && smoothVoltage > 13.0) {
+    status = "CHRG";
+  }
+  else if (rec1 > rec2 && rec2 > rec3 && smoothVoltage < 13.0) {
+    status = "DCHR";
+  }
+  else {
+    status = lastStatus;
+  }
+
+  // ===== STATUS HOLD =====
+  if (status != lastStatus && (now - lastStatusUpdate >= 10000)) {
+    lastStatus = status;
+    lastStatusUpdate = now;
+  }
+
+  // ===== RELAY =====
+  if (lastStatus == "CHRG") digitalWrite(RELAY_PIN, HIGH);
+  else digitalWrite(RELAY_PIN, LOW);
+
+  // ===== REAL VALUES =====
+  //float realSOC = isCharged ? 100 : getSOC(smoothVoltage);
+
+
+float realSOC;
+
+if (isCharged) {
+  realSOC = 100;
+} else {
+  realSOC = getSOC(smoothVoltage);
+
+  if (realSOC >= 100) {
+    realSOC = 98;  // ya 99 (tumhari choice)
+  }
+}
+
+
+
+  // ===== DISPLAY STABILITY (ONLY PART ADDED) =====
+  if (displayVoltage == 0) {
+    displayVoltage = smoothVoltage;
+    displayPercent = realSOC;
+  }
+
+  if (lastStatus == "CHRG") {
+    // only increase
+    if (smoothVoltage > displayVoltage) {
+      displayVoltage = smoothVoltage;
+      displayPercent = realSOC;
+    }
+  }
+  else if (lastStatus == "DCHR") {
+    // only decrease
+    if (smoothVoltage < displayVoltage) {
+      displayVoltage = smoothVoltage;
+      displayPercent = realSOC;
+    }
+  }
+  else {
+    // FULL / LOW direct update
+    displayVoltage = smoothVoltage;
+    displayPercent = realSOC;
+  }
+
+  // ===== SCROLL =====
+  lcd.setCursor(0, 0);
+  lcd.print(scrollText.substring(scrollIndex, scrollIndex + 16));
+
+  scrollIndex++;
+  if (scrollIndex > scrollText.length() - 16) scrollIndex = 0;
+
+  // ===== DISPLAY =====
+  lcd.setCursor(0, 1);
+  lcd.print("                ");
+  lcd.setCursor(0, 1);
+
+  lcd.print(displayVoltage, 2);
+  lcd.print("V ");
+
+  lcd.print(displayPercent, 0);
+  lcd.print("% ");
+
+  lcd.print(lastStatus);
+}
+
+// =========================================
+
+void setup() {
+  lcd.begin(16, 2);
+
+  pinMode(RELAY_PIN, OUTPUT);
+  digitalWrite(RELAY_PIN, HIGH);
+}
+
+void loop() {
+  printBatteryStatus();
+  delay(400);
+}
